@@ -29,7 +29,7 @@ python evaluate.py
 
 ### v1: Initial Approach
 - **Strategy:** Basic JSON extraction prompt asking for fields.
-- **Accuracy:** ~62%
+- **Accuracy:** ~81%
 - **Issues:**
   - LLM invented port codes (e.g., "HKG" instead of "HKHKG").
   - Missed incoterms when not explicitly labeled "Terms:".
