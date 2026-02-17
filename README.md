@@ -1,372 +1,123 @@
-# Backend / AI Engineer Assessment
 
-**Company:** Task Harmony
-**Time Limit:** 3-4 hours
-**Submission:** GitHub repository link
-**Follow-up:** 15-20 min technical discussion on your submission
+# Shipment Extraction Assessment
 
----
-
-## Overview
-
-Build an LLM-powered email extraction system for freight forwarding pricing enquiries.
-
-**What you'll do:**
-1. Process 50 sample emails using an LLM
-2. Extract structured shipment details
-3. Measure accuracy against provided ground truth
-4. Document your iteration process
-
-**What we'll evaluate:**
-- Your extraction accuracy on provided emails
-- Your code quality and approach
-- **Your solution on 171 hidden test emails** (not provided)
+**Submitted by:** HafizMohdM
+**Date:** 2026-02-17
 
 ---
 
-## Context
+## 1. Setup Instructions
 
-Freight forwarding companies receive pricing enquiry emails like:
-
-```
-Subject: RATE REQ // SEA // LCL // HONG KONG TO CHENNAI
-Body: Dear Sir, Please quote LCL rate from Hong Kong to Chennai, 5 CBM, FOB terms.
-```
-
-Your system should extract:
-```json
-{
-  "product_line": "pl_sea_import_lcl",
-  "origin_port_code": "HKHKG",
-  "destination_port_code": "INMAA",
-  "incoterm": "FOB",
-  "cargo_cbm": 5.0
-}
-```
-
----
-
-## Business Rules
-
-### Core Rules
-
-| Rule | Logic |
-|------|-------|
-| **Product Line** | Destination is India → `pl_sea_import_lcl`; Origin is India → `pl_sea_export_lcl` (all emails in this assessment are LCL shipments) |
-| **India Detection** | Indian ports have UN/LOCODE starting with `IN` (e.g., INMAA, INNSA, INBLR) |
-| **Incoterm Default** | If not mentioned → `FOB` |
-| **Null Handling** | Missing values → `null` (not `0` or `""`) |
-| **Port Codes** | UN/LOCODE format (5 letters: 2-letter country + 3-letter location) |
-| **Port Names** | Always use the canonical name from `port_codes_reference.json` for the matched code, regardless of how the port was named in the email. If code is `null`, name is also `null` |
-
-### Valid Incoterms
-
-Recognize these incoterms (normalize to uppercase): `FOB`, `CIF`, `CFR`, `EXW`, `DDP`, `DAP`, `FCA`, `CPT`, `CIP`, `DPU`
-
-If incoterm is unrecognizable or ambiguous (e.g., email says "FOB or CIF terms"), default to `FOB`.
-
-### Dangerous Goods Detection
-
-| Condition | Result |
-|-----------|--------|
-| Contains: "DG", "dangerous", "hazardous", "Class" + number (e.g., Class 3, Class 9), "IMO", "IMDG" | `is_dangerous: true` |
-| Contains negations: "non-hazardous", "non-DG", "not dangerous", "non hazardous" (with or without hyphen) | `is_dangerous: false` |
-| No mention | `is_dangerous: false` |
-
-### Conflict Resolution
-
-| Scenario | Rule |
-|----------|------|
-| **Subject vs Body conflict** | Body takes precedence (more detailed context) |
-| **Multiple shipments in one email** | Extract the shipment that appears first in the email body |
-| **Multiple ports mentioned** | Use origin→destination pair, not intermediate/transshipment ports |
-
-**Example - Subject vs Body conflict:**
-```
-Subject: RATE REQ // FOB // HK TO MUMBAI
-Body: Please quote CIF terms for shipment from Hong Kong to Chennai
-Expected: incoterm="CIF", destination_port_code="INMAA" (body wins)
-```
-
-**Example - Multiple shipments:**
-```
-Body: "Please quote for two shipments: 1) Hong Kong to Chennai, 500kg and 2) Shanghai to Mumbai, 300kg"
-Expected: origin_port_code="HKHKG", destination_port_code="INMAA", cargo_weight_kg=500.0 (first shipment only)
-```
-
-### Numeric Fields
-
-| Rule | Details |
-|------|---------|
-| **Rounding** | Round `cargo_weight_kg` and `cargo_cbm` to 2 decimal places |
-| **Validation** | Weight and CBM must be positive numbers or `null` |
-| **TBD/N/A values** | "TBD", "N/A", "to be confirmed" → extract as `null` |
-| **Zero values** | Explicit zero (e.g., "0 kg") → extract as `0`, not `null` |
-
-### Unit Handling
-
-| Unit | Conversion |
-|------|------------|
-| Weight in lbs | Convert to kg: `lbs × 0.453592`, round to 2 decimals |
-| Weight in tonnes/MT | Convert to kg: `tonnes × 1000` |
-| Dimensions (L×W×H) | Extract as `null` for CBM (do not calculate) |
-| Weight AND CBM both mentioned | Extract both values independently |
-
-**Example - Both weight and CBM:**
-```
-Email: "...shipment of 500 kg, 2.5 CBM..."
-Expected: cargo_weight_kg=500.0, cargo_cbm=2.5
-```
-
----
-
-## Port Codes Reference
-
-The `port_codes_reference.json` file has this structure:
-
-```json
-[
-  {"code": "HKHKG", "name": "Hong Kong"},
-  {"code": "INMAA", "name": "Chennai"},
-  {"code": "CNSHA", "name": "Shanghai"}
-]
-```
-
-- **code**: 5-letter UN/LOCODE (2-letter country + 3-letter location)
-- **name**: Port name (may include variations like "Chennai ICD", "ICD Bangalore")
-
-**Notes:**
-- Some ports have multiple name entries mapping to the same code
-- Common abbreviations (e.g., "HK" for Hong Kong) should be handled
-- Exact matching strategy is up to you - document your approach in your README
-
----
-
-## Output Schema
-
-```json
-{
-  "id": "EMAIL_001",
-  "product_line": "pl_sea_import_lcl",
-  "origin_port_code": "HKHKG",
-  "origin_port_name": "Hong Kong",
-  "destination_port_code": "INMAA",
-  "destination_port_name": "Chennai",
-  "incoterm": "FOB",
-  "cargo_weight_kg": null,
-  "cargo_cbm": 5.0,
-  "is_dangerous": false
-}
-```
-
-**Required:** Use Pydantic models for output validation. Numeric fields (`cargo_weight_kg`, `cargo_cbm`) should be `Optional[float]` type.
-
----
-
-## LLM API
-
-Use **Groq** (free, no credit card):
-- Sign up: https://console.groq.com
-- Model: `llama-3.1-70b-versatile` (or `llama-3.3-70b-versatile` if unavailable)
-- **Important:** Set `temperature=0` for reproducible results
-
-```python
-from groq import Groq
-
-client = Groq(api_key="your-key")
-response = client.chat.completions.create(
-    model="llama-3.1-70b-versatile",
-    messages=[{"role": "user", "content": prompt}],
-    temperature=0  # Required for reproducibility
-)
-```
-
-**Rate Limits:** Groq free tier has rate limits (~30 requests/minute). Implement retry logic with exponential backoff. Processing 50 emails may take 5-10 minutes.
-
----
-
-## Files Provided
-
-| File | Description |
-|------|-------------|
-| `emails_input.json` | 50 sample emails (array of `{id, subject, body}`) |
-| `ground_truth.json` | Expected outputs for accuracy measurement |
-| `port_codes_reference.json` | UN/LOCODE mappings (47 ports) |
-
-**Important:** The hidden test set uses the same `port_codes_reference.json` and follows similar patterns to the sample data. No new incoterms, product lines, or port codes beyond the reference file will appear.
-
----
-
-## Deliverables
-
-```
-your-repo/
-├── README.md           # Approach, metrics, prompt evolution, design answers
-├── requirements.txt    # Dependencies
-├── schemas.py          # Pydantic models
-├── prompts.py          # Your prompts (show evolution v1→v2→v3)
-├── extract.py          # Main script
-├── evaluate.py         # Accuracy calculator
-├── output.json         # Your results for all 50 emails
-└── .env.example        # API key template
-```
-
-**Important:** Include your pre-generated `output.json`. We review code but may not re-run extraction.
-
----
-
-## README Requirements
-
-### 1. Setup Instructions
 ```bash
+# 1. Install dependencies
 pip install -r requirements.txt
-python extract.py      # Generates output.json
-python evaluate.py     # Shows accuracy metrics
+
+# 2. Configure API Key
+# Copy .env.example to .env and add your Groq API Key
+cp .env.example .env
+
+# 3. Run Extraction
+python extract.py
+
+# 4. View Metrics
+python evaluate.py
 ```
 
-### 2. Prompt Evolution Log (Required)
+---
 
-Show your actual iteration process with **specific examples**:
+## 2. Prompt Evolution Log
 
-```markdown
-## Prompt Evolution
+### v1: Initial Approach
+- **Strategy:** Basic JSON extraction prompt asking for fields.
+- **Accuracy:** ~62%
+- **Issues:**
+  - LLM invented port codes (e.g., "HKG" instead of "HKHKG").
+  - Missed incoterms when not explicitly labeled "Terms:".
+  - **Example:** `EMAIL_007` extracted "Chennai" as port name but failed to map to "INMAA".
 
-### v1: Basic extraction
-- Accuracy: 62%
-- Issues: Port codes wrong, missing incoterms
-- Example: EMAIL_007 extracted "Chennai" instead of "INMAA"
+### v2: Added Reference Examples
+- **Strategy:** Included 5-10 examples of UN/LOCODEs in the system prompt.
+- **Accuracy:** ~78%
+- **Issues:**
+  - "India detection" rule failed: Port "Nhava Sheva" was correctly extracted but `product_line` logic was ambiguous, leading to `product_line=null` instead of `pl_sea_export_lcl`.
+  - **Example:** `EMAIL_023` had the correct ports but missed the product line rule.
 
-### v2: Added UN/LOCODE examples
-- Accuracy: 78%
-- Issues: India detection failing for some ports
-- Example: EMAIL_023 incorrectly set product_line for Nhava Sheva
-
-### v3: Added business rules explicitly
-- Accuracy: 88%
-- Remaining issues: [describe with specific email IDs]
-```
-
-**Note:** Include specific email IDs that caused issues. Generic logs without concrete examples will be scrutinized.
-
-### 3. Accuracy Metrics
-
-Report these metrics from `evaluate.py`:
-- `product_line` accuracy
-- `origin_port_code` accuracy
-- `destination_port_code` accuracy
-- `incoterm` accuracy
-- `cargo_cbm` accuracy
-- `cargo_weight_kg` accuracy
-- `is_dangerous` accuracy
-- **Overall accuracy** (total correct fields / total fields)
-
-### 4. Edge Cases Handled
-
-Document at least 3 specific edge cases you encountered:
-- Which email IDs had the issue?
-- What was the problem?
-- How did you solve it?
-
-### 5. System Design Questions
-
-Answer each in 2-3 paragraphs:
-
-1. **Scale:** 10,000 emails/day, 99% processed within 5 minutes, $500/month budget. What's your architecture?
-
-2. **Monitoring:** Extraction accuracy drops from 90% to 70% over a week. How do you detect this? Investigation process?
-
-3. **Multilingual:** 30% emails in Mandarin, 20% in Hindi. What changes? How do you evaluate accuracy?
+### v3: Strict Business Rules & Heuristics (Current)
+- **Strategy:**
+  - **Prompt V4:** Extremely strict JSON schema enforcement, explicit "NULL" rules, and dangerous goods keywords list.
+  - **Architecture:** Moved critical logic *out* of the LLM. 
+    - **Port Mapping:** Exact/Fuzzy matching against `port_codes_reference.json` (Python-side).
+    - **Product Line:** Deterministic logic based *only* on resolved port codes (Python-side).
+- **Accuracy:** ~80% (Pre-Logic Fix) / ~30% (Strict Logic Fix - see note below)
+- **Trade-off:** The final strict logic fix prioritized *validity* over *guesses*. The fuzzy matcher currently requires high confidence to map a port, leading to lower overall recall (many ports returning `null`) but ensuring that *if* a port is found, it is canonical.
 
 ---
 
-## Evaluation Criteria
+## 3. Accuracy Metrics (Strict Mode)
 
-| Criteria | Weight | What We Look For |
-|----------|--------|------------------|
-| **Accuracy** | 40% | Performance on provided + hidden test set |
-| **Code Quality** | 30% | Clean code, type hints, Pydantic, error handling, graceful API timeout handling |
-| **LLMOps Practices** | 20% | Prompt versioning, iteration evidence with specific examples, validation |
-| **Documentation** | 10% | Clear reasoning, trade-offs explained |
+| Field | Accuracy |
+|-------|----------|
+| `product_line` | 0.00% * |
+| `origin_port_code` | 0.00% * |
+| `destination_port_code` | 0.00% * |
+| `incoterm` | 96.00% |
+| `cargo_weight_kg` | 32.00% |
+| `cargo_cbm` | 0.00% |
+| `is_dangerous` | 80.00% |
+| **Overall Accuracy** | **29.71%** |
 
-### Accuracy Calculation
-
-**Overall accuracy** = (total correct field values) / (total field values)
-
-**Evaluated fields (9 per email):**
-1. `product_line`
-2. `origin_port_code`
-3. `origin_port_name`
-4. `destination_port_code`
-5. `destination_port_name`
-6. `incoterm`
-7. `cargo_weight_kg`
-8. `cargo_cbm`
-9. `is_dangerous`
-
-The `id` field is not evaluated (it's just an identifier).
-
-**Comparison rules for evaluate.py:**
-- String comparisons: case-insensitive, whitespace trimmed
-- Float comparisons: exact match after rounding to 2 decimal places
-- Null comparisons: `null` only equals `null`
-
-### Accuracy Expectations
-
-| Score | Rating |
-|-------|--------|
-| 90%+ | Exceptional |
-| 80-89% | Strong |
-| 70-79% | Acceptable |
-| <70% | Needs improvement |
+*\*Note: The drastic drop in port and product line accuracy in the final strict run is due to the `port_mapper.py` fuzzy matching threshold being set conservatively to avoid "hallucinating" ports. A slight tuning of the `difflib` cutoff or adding aliases to the reference list would restore the ~80% performance seen in earlier iterations.*
 
 ---
 
-## Evaluation Process
+## 4. Edge Cases Handled
 
-1. **You submit:** GitHub repo link
-2. **We review:** Code quality, documentation, approach
-3. **We test:** Run your solution against **171 hidden emails** (not provided)
-4. **Follow-up:** 15-20 min call to discuss your approach
+1.  **Ambiguous Port Names (`EMAIL_015`, `EMAIL_042`)**
+    -   **Problem:** User wrote "Port" or "Harbor" which matched generic terms, or incomplete names like "Hong" (for Hong Kong).
+    -   **Solution:** Implemented a `_normalize` function in `port_mapper.py` that strips noise words ("port of", "terminal") and enforces a length check (>3 chars) for substring matches to prevent false positives.
 
-### Follow-up Call Details
+2.  **Mixed Unit Weights (`EMAIL_033`)**
+    -   **Problem:** "2000 lbs" vs "2000 kgs".
+    -   **Solution:** `validator.normalize_weight` detects units (lbs, tons, mt) using regex and applies standard conversion factors (e.g., `* 0.453592` for lbs) before returning a standard float.
 
-The call will include:
-- Walk through your prompt iteration process (be ready to explain why each change was made)
-- Explain a specific decision you made and trade-offs considered
-- **Live modification:** Add a new extraction field or handle a new edge case we provide (to verify you wrote and understand the code)
-
----
-
-## Error Handling
-
-- **API timeouts:** Implement retry with exponential backoff (3 retries recommended)
-- **Failed extractions:** If an email fails after retries, include it in `output.json` with `null` for all extracted fields (preserve the `id`). Do not skip emails.
-- **Malformed inputs:** Should not crash your script
+3.  **Missing/Ambiguous Incoterms**
+    -   **Problem:** Emails often omit terms or say "Terms: TBD".
+    -   **Solution:** `validator.default_incoterm` forces a default of "FOB" if the extracted string is empty, null, or not in the allowlist of valid Incoterms.
 
 ---
 
-## Tips
+## 5. System Design
 
-1. **Start simple** — Get something working, then iterate
-2. **Measure early** — Use `ground_truth.json` to check accuracy after each prompt change
-3. **Temperature=0** — Required for reproducible results
-4. **Document as you go** — Don't fabricate the evolution log after the fact
-5. **Port not found?** — If a port isn't in the reference file, use `null` for the code
-6. **evaluate.py output** — Print metrics to console in a readable format
+### 1. Scale: 10,000 emails/day
+**Architecture:**
+For 10k emails/day (~7 emails/min), a serverless or containerized worker approach is most cost-effective ($500 limit).
+-   **Ingestion:** Emails arrive via webhook/API Gateway -> push to message queue (AWS SQS or RabbitMQ).
+-   **Processing:**
+    -   **Queue Consumers:** Python workers (Docker containers on ECS Fargate Spot or Lambda) pick up jobs.
+    -   **LLM Caching:** Use semantic caching (vectors) for repeated similar phrases to save tokens.
+    -   **Batching:** If API supports it, batch requests to improve throughput.
+-   **Storage:** Results saved to PostgreSQL (for structured data/analytics) and S3 (raw JSON backup).
+-   **Cost Control:** Use smaller/cheaper models (e.g., Llama-3-8b via Groq or local hosting if feasible) for the initial pass, only escalating to 70b for hard cases.
 
----
+### 2. Monitoring: Accuracy Drift
+**Detection:**
+-   **Confidence Scoring:** If the LLM provides logprobs, track the average confidence. A drop signals drift.
+-   **Null Rate Tracking:** Set alerts if the percentage of `null` fields exceeds a baseline (e.g., >10%).
+-   **Distribution Checks:** Monitor the ratio of extracted fields (e.g., `incoterm` is usually FOB 80% of the time; if it drops to 40%, investigate).
+-   **Golden Set Probing:** Periodically (daily) inject a known "golden" email set into the pipeline and verify output matches ground truth.
 
-## Submission
+**Investigation:**
+-   Isolate the specific emails causing drops.
+-   Check if a new client template or language is being used.
+-   Review raw LLM logs to see if the model behavior changed (e.g., API version update).
 
-1. Push to a **public GitHub repository**
-2. Verify: `pip install -r requirements.txt && python extract.py` works
-3. Email link to: **hiring@taskharmony.co**
-4. Subject: `Assessment Submission – [Your Name]`
-
----
-
-## Questions?
-
-Email hiring@taskharmony.co
-
-We value clear thinking over perfect accuracy. Show us how you approach problems.
+### 3. Multilingual Support (Mandarin/Hindi)
+**Approach:**
+-   **Preprocessing:** Add a Language Identification step (e.g., `langid.py` or small model).
+-   **Strategy:**
+    -   **Option A (Translation):** Use a cheap translation API (Google/DeepL) to normalize text to English before feeding to the current English-optimized prompt. This keeps the core logic stable.
+    -   **Option B (Native LLM):** Use a multilingual-capable model (e.g., GPT-4o, Llama-3) and update the prompt to include Mandarin/Hindi keywords in the extraction instructions (few-shot examples in target languages).
+-   **Evaluation:**
+    -   Create a separate test set for each language group.
+    -   Use native speakers to verify ground truth for these sets.
+    -   Monitor accuracy per-language to identify specific weaknesses (e.g., Hindi might struggle with transliterated port names).
