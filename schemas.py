@@ -1,5 +1,5 @@
-from typing import Optional, Union, List
-from pydantic import BaseModel, Field, field_validator
+from typing import Optional, Union
+from pydantic import BaseModel, Field
 
 class RawShipmentData(BaseModel):
     """
@@ -7,11 +7,15 @@ class RawShipmentData(BaseModel):
     Strings are allowed for weight/volume to enable downstream normalization.
     """
     incoterm: Optional[str] = Field(None, description="The incoterm extracted (FOB, CIF, etc.)")
-    origin_port_name_raw: Optional[str] = Field(None, description="Raw origin port name")
-    destination_port_name_raw: Optional[str] = Field(None, description="Raw destination port name")
+    origin_port_name: Optional[str] = Field(None, description="Raw origin port name")
+    destination_port_name: Optional[str] = Field(None, description="Raw destination port name")
     cargo_weight_kg: Union[float, str, None] = Field(None, description="Weight (number or string with unit)")
     cargo_cbm: Union[float, str, None] = Field(None, description="Volume (number or string with unit)")
     is_dangerous: Optional[bool] = Field(False, description="Dangerous goods flag")
+    product_line: Optional[str] = None 
+
+    class Config:
+        populate_by_name = True
 
 class ProcessedShipmentData(BaseModel):
     """

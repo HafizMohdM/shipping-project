@@ -1,9 +1,0 @@
-groq
-openai
-pydantic
-python-dotenv
-tqdm
-pydantic-settings
-fastapi
-uvicorn
-python-multipart
